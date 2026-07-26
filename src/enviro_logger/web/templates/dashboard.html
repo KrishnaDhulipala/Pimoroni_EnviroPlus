@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enviro+ · {{ device_id }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=5" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="stage">
+    <div class="frame" id="frame">
+      <header class="top">
+        <div class="brand">
+          <p class="brand-mark has-tip" data-tip="Pimoroni Enviro+ live monitor">Enviro+</p>
+          <h1 class="has-tip" data-tip="Configured device_id">{{ device_id }}</h1>
+        </div>
+        <div class="meta">
+          <p class="location has-tip" data-tip="Configured sensor location">{{ location or "—" }}</p>
+          <p class="clock has-tip" id="clock" data-tip="Current time in UTC">--:--:-- UTC</p>
+          <div class="toggle temp-toggle" role="group" aria-label="Temperature unit">
+            <button type="button" class="toggle-btn temp-btn has-tip active" data-temp-unit="C" data-tip="Show temperature in Celsius">°C</button>
+            <button type="button" class="toggle-btn temp-btn has-tip" data-temp-unit="F" data-tip="Show temperature in Fahrenheit">°F</button>
+          </div>
+          <nav class="page-nav">
+            <a class="nav-link has-tip" href="/definitions" data-tip="Open chart and control definitions">Definitions</a>
+          </nav>
+        </div>
+      </header>
+
+      <section class="kpis" id="kpis" aria-label="Latest readings">
+        {% for metric in metrics %}
+        <article class="kpi has-tip" data-metric="{{ metric.key }}" data-tip="{{ metric.tip }}">
+          <p class="kpi-label">{{ metric.label }}</p>
+          <p class="kpi-value"><span>--</span><small data-unit>{{ metric.unit }}</small></p>
+        </article>
+        {% endfor %}
+      </section>
+
+      <section class="charts-panel">
+        <div class="charts-toolbar">
+          <h2 class="has-tip" data-tip="Minute-sample trends for each metric">Trends</h2>
+          <div class="toolbar-toggles">
+            <div class="toggle layout-toggle" role="group" aria-label="Chart layout">
+              <button type="button" class="toggle-btn layout-btn has-tip active" data-layout="all" data-tip="Show every metric chart at once">All</button>
+              <button type="button" class="toggle-btn layout-btn has-tip" data-layout="accordion" data-tip="Show one metric chart at a time">Accordion</button>
+            </div>
+            <div class="toggle window-toggle" role="group" aria-label="Chart window">
+              <button type="button" class="toggle-btn window-btn has-tip active" data-window="60m" data-tip="Chart the last 60 minutes">60 min</button>
+              <button type="button" class="toggle-btn window-btn has-tip" data-window="24h" data-tip="Chart the last 24 hours">24 hour</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="charts-root" class="charts-root layout-all" aria-label="Metric charts"></div>
+        <p class="status has-tip" id="status" data-tip="Live status: time window, sample count, version, units, and layout">Waiting for first sample…</p>
+      </section>
+    </div>
+  </div>
+
+  <script id="metric-config" type="application/json">
+    {{ metrics | tojson }}
+  </script>
+  <script src="/static/dashboard.js?v=5"></script>
+</body>
+</html>

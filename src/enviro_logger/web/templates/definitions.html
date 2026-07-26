@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Definitions · {{ device_id }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=5" />
+</head>
+<body>
+  <div class="stage">
+    <div class="frame definitions-frame">
+      <header class="top">
+        <div class="brand">
+          <p class="brand-mark">Enviro+</p>
+          <h1>Definitions</h1>
+        </div>
+        <div class="meta">
+          <p class="location">{{ device_id }} · {{ location or "—" }}</p>
+          <nav class="page-nav">
+            <a class="nav-link" href="/">← Dashboard</a>
+          </nav>
+        </div>
+      </header>
+
+      <section class="definitions-body">
+        <p class="definitions-intro">
+          Chart and KPI terms for this Enviro+ logger. Gas values are relative resistance trends, not calibrated ppm concentrations.
+        </p>
+
+        <h2 class="definitions-heading">Chart metrics</h2>
+        <div class="definitions-list">
+          {% for item in metric_definitions %}
+          <article class="definition-card" id="{{ item.key }}">
+            <header class="definition-card-top">
+              <div>
+                <h3>{{ item.name }} <span class="definition-short">({{ item.short }})</span></h3>
+                <p class="definition-meta">
+                  <span>{{ item.unit }}</span>
+                  <span>{{ item.sensor }}</span>
+                  <span class="mono">{{ item.csv_column }}</span>
+                </p>
+              </div>
+            </header>
+            <p class="definition-text">{{ item.definition }}</p>
+          </article>
+          {% endfor %}
+        </div>
+
+        <h2 class="definitions-heading">Dashboard controls</h2>
+        <div class="definitions-list">
+          {% for item in ui_definitions %}
+          <article class="definition-card">
+            <h3>{{ item.name }}</h3>
+            <p class="definition-text">{{ item.definition }}</p>
+          </article>
+          {% endfor %}
+        </div>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,21 @@
+[Unit]
+Description=Pimoroni Enviro+ logger and monitor UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dksis
+Group=dksis
+WorkingDirectory=/home/dksis/Source/Pimoroni/enviro_logger
+Environment=PYTHONUNBUFFERED=1
+Environment=MPLCONFIGDIR=/home/dksis/Source/Pimoroni/enviro_logger/.mplconfig
+ExecStart=/home/dksis/Source/Pimoroni/enviro_logger/.venv/bin/enviro-logger
+Restart=on-failure
+RestartSec=5
+
+# GPIO / SPI / I2C access on Raspberry Pi
+SupplementaryGroups=gpio spi i2c
+
+[Install]
+WantedBy=multi-user.target

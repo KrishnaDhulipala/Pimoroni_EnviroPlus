@@ -1,0 +1,38 @@
+device_id: "Rasp4Env+"
+location: "Living Room"
+
+sampling:
+  interval_seconds: 60
+
+temperature:
+  # Matches Pimoroni combined.py compensation factor
+  compensation_factor: 2.25
+  cpu_temp_samples: 5
+
+paths:
+  csv_dir: "data/csv"
+  app_log_dir: "logs/app"
+  error_log_dir: "logs/error"
+  charts_dir: "charts"
+
+retention:
+  days: 60
+
+display:
+  proximity_threshold: 1500
+  proximity_debounce_seconds: 0.5
+  lcd:
+    port: 0
+    cs: 1
+    dc: "GPIO9"
+    backlight: "GPIO12"
+    rotation: 270
+    spi_speed_hz: 10000000
+
+web:
+  host: "127.0.0.1"
+  port: 8080
+
+logging:
+  app_basename: "enviro_app"
+  error_basename: "enviro_error"
