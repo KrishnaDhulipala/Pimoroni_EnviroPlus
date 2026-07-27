@@ -6,10 +6,12 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 data/csv/*.csv
+data/csv/**/*.csv
 logs/app/*
 logs/error/*
 charts/*.png
 !data/csv/.gitkeep
+!data/csv/**/.gitkeep
 !logs/app/.gitkeep
 !logs/error/.gitkeep
 !charts/.gitkeep

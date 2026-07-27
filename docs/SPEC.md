@@ -1,10 +1,12 @@
 # Enviro+ Logger — Product & Technical Spec
 
 **Project path:** `/home/dksis/Source/Pimoroni/enviro_logger`  
-**Hardware:** Raspberry Pi 4+ with Pimoroni Enviro+ (PIM458)  
-**Status:** Spec approved; core implementation delivered + monitor UI iterations  
+**Hardware:**
+- Raspberry Pi 4+ with Pimoroni Enviro+ (**PIM458**, no PMS5003)
+- Optional remote: Pimoroni Enviro Indoor + Accessory Kit (**PIM638**) via HTTP ingest  
+**Status:** Spec approved; core implementation + monitor UI + PIM638 ingest delivered  
 **Language:** Python 3 (OOP)  
-**Spec revision:** 2026-07-26 (post-delivery UI updates)
+**Spec revision:** 2026-07-26 (PIM638 HTTP ingest)
 
 This document is the source of truth for current behaviour and future work. Do not change scope without confirmation.
 
@@ -22,6 +24,7 @@ This document is the source of truth for current behaviour and future work. Do n
 8. Purge data and logs older than 60 days (startup + daily).
 9. Run as a systemd service; document setup.
 10. Show a 4:3 monitor dashboard (local web UI) with KPIs and charts, fullscreen kiosk on boot, and a manual open path.
+11. Accept and log readings from **PIM638 Enviro Indoor** over a custom HTTP endpoint (Pimoroni Enviro firmware format).
 
 ---
 
@@ -30,27 +33,32 @@ This document is the source of truth for current behaviour and future work. Do n
 | Topic | Decision |
 |-------|----------|
 | Config | YAML (`config/config.yaml`) |
-| Sampling | One sensor sample per minute → one CSV row |
+| Sampling (Enviro+) | One sensor sample per minute → one CSV row |
 | Temperature (storage) | CPU compensation, factor `2.25` (old combined.py standard); CSV always °C |
 | Temperature (display) | Monitor UI toggle °C / °F (display-only; preference in `localStorage`) |
 | Timestamps | UTC, ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) |
 | `device_id` | `Rasp4Env+` |
 | `location` | `Living Room` (omit/empty only if removed from config) |
-| CSV layout | One file per day: `data/csv/YYYY-MM-DD.csv` |
+| Enviro+ CSV | One file per day: `data/csv/YYYY-MM-DD.csv` |
+| PIM638 CSV | Separate daily files: `data/csv/enviro_indoor/YYYY-MM-DD.csv` |
 | App/error logs | Daily rotate; keep 60 days; under `logs/app/` and `logs/error/` |
-| Retention | On startup + daily (~UTC midnight) |
+| Retention | On startup + daily (~UTC midnight); recursive under `data/csv/` |
 | BigQuery | **Deferred** — stub/extension point only |
-| Chart CLI | matplotlib → PNG under `charts/` |
+| Chart CLI | matplotlib → PNG under `charts/` (Enviro+ CSV) |
 | Aggregations | Mean, median, quartiles (Q1/Q3); enough for box-and-whisker |
 | Monitor charts | **One chart per metric** (independent Y scales) |
 | Monitor layout | Toggle **All** (grid) vs **Accordion** (one expanded) |
 | Monitor help | Hover tooltips + dedicated **Definitions** page |
+| PIM638 ingest | `POST /api/enviro/ingest`; optional HTTP Basic auth |
+| Web bind | `web.host` default `0.0.0.0` (LAN-reachable for PIM638) |
 | Runtime | systemd + README instructions |
 | Environment | Project `.venv` only |
 
 ---
 
 ## 3. Sensors in scope
+
+### 3.1 Local Enviro+ (PIM458)
 
 | Sensor | Metrics | Units |
 |--------|---------|--------|
@@ -63,9 +71,30 @@ Light reading rule (legacy behaviour): if proximity ≥ 10, store lux as `1.0` f
 
 Gas channels are **relative resistance trends**, not calibrated ppm concentrations (see Definitions page).
 
+### 3.2 Remote Enviro Indoor (PIM638)
+
+Board posts via Pimoroni Enviro firmware **custom HTTP** destination. Typical Indoor readings:
+
+| Parameter | Unit | Notes |
+|-----------|------|--------|
+| `temperature` | °C | BME688 |
+| `humidity` | % | BME688 |
+| `pressure` | hPa | BME688 |
+| `gas_resistance` | Ω | BME688 gas |
+| `aqi` | % | Air quality index |
+| `luminance` | lux | BH1745 |
+| `color_temperature` | K | BH1745 |
+| `voltage` | V | Supply voltage |
+
+Reference: [Enviro Indoor board docs](https://github.com/pimoroni/enviro/blob/main/documentation/boards/enviro-indoor.md), [custom HTTP endpoint](https://github.com/pimoroni/enviro/blob/main/documentation/destinations/custom-http-endpoint.md).
+
 ---
 
-## 4. CSV schema
+## 4. CSV schemas
+
+### 4.1 Enviro+ (local)
+
+Path: `data/csv/YYYY-MM-DD.csv`
 
 | Column | Notes |
 |--------|--------|
@@ -80,6 +109,28 @@ Gas channels are **relative resistance trends**, not calibrated ppm concentratio
 | `reduced_kohm` | |
 | `nh3_kohm` | |
 
+### 4.2 PIM638 / Enviro Indoor (HTTP ingest)
+
+Path: `data/csv/enviro_indoor/YYYY-MM-DD.csv`
+
+| Column | Notes |
+|--------|--------|
+| `timestamp` | From payload (UTC) |
+| `nickname` | Board nickname |
+| `model` | e.g. `indoor` |
+| `uid` | Board unique id |
+| `source` | Constant `pim638_http` |
+| `temperature` | °C |
+| `humidity` | % |
+| `pressure` | hPa |
+| `gas_resistance` | Ω |
+| `aqi` | % |
+| `luminance` | lux |
+| `color_temperature` | K |
+| `voltage` | V |
+
+Enviro+ and PIM638 data are **not mixed** in the same CSV file.
+
 ---
 
 ## 5. Displays
@@ -91,179 +142,216 @@ Gas channels are **relative resistance trends**, not calibrated ppm concentratio
 - Sparkline history on each page (legacy style).
 - Metrics order: temperature → pressure → humidity → light → oxidised → reduced → nh3.
 - LCD temperature display remains in °C (monitor °C/°F toggle does not change the LCD).
+- LCD shows **local Enviro+** readings only (not PIM638 ingest).
 
 ### 5.2 Default monitor (HDMI / primary display)
 
 - Stack: local web UI (**FastAPI** + browser).
 - Composition: **4:3** frame.
 - Header: Enviro+ branding, `device_id`, `location`, UTC clock, °C/°F toggle, link to Definitions.
-- **KPI cards** for latest values of all metrics.
-- **Line charts:** one chart per metric with **independent Y-axis scales** (pressure must not flatten other series).
-- **Layout toggle:**
-  - **All** — grid of every metric chart.
-  - **Accordion** — one metric expanded at a time; click headers to switch.
-- **Time window toggle:** last **60 minutes** / last **24 hours**.
-- **Temperature unit toggle:** °C / °F (display only; CSV/API stay `temperature_c`).
-- **Tooltips:** hover/focus tips on KPIs, toggles, headers, and chart point tooltips (time + value + short description).
-- **Definitions page:** `/definitions` — full glossary of chart metrics and dashboard controls; linked from the dashboard (and back).
-- Refresh when a new minute sample arrives (UI polls; updates on sample version change).
-- Layout and temperature unit preferences persist in browser `localStorage` when available.
-- **Fullscreen kiosk on boot** (systemd + Chromium).
-- **Manual open:** `scripts/open_dashboard.sh` (windowed) or `… kiosk`.
+- **KPI cards** for latest values of the **selected device**.
+- **Device dropdown:** switch between local Enviro+ (`local`) and each ingested PIM638 Indoor device (`indoor:<uid>`).
+- **Line charts:** one chart per metric for the selected device, independent Y scales.
+- Layout / window / °C·°F toggles unchanged; prefs in `localStorage` (including selected device).
+- Dashboard visualizes both Enviro+ CSV and `enviro_indoor` CSV.
 
-| URL | Purpose |
-|-----|---------|
-| `http://127.0.0.1:8080/` | Live dashboard |
-| `http://127.0.0.1:8080/definitions` | Metric & control definitions |
-| `http://127.0.0.1:8080/api/latest` | Latest sample JSON |
-| `http://127.0.0.1:8080/api/history?window=60m\|24h` | History series JSON |
-| `http://127.0.0.1:8080/api/health` | Health check |
+### 5.3 Definitions content
 
-Static UI assets use cache-busting query params when the dashboard HTML/JS/CSS change.
+Metric/control glossary for the Enviro+ dashboard. Source: `METRIC_DEFINITIONS`, `METRIC_TIPS`, `UI_DEFINITIONS` in `src/enviro_logger/models.py`.
 
-### 5.3 Definitions content (required)
+### 5.4 HTTP API surface
 
-Metric entries include: display name, short label, unit, sensor, CSV column, and full definition text.  
-Control entries include: All / Accordion, 60 min / 24 hour, °C / °F, timestamp/UTC, `device_id` / `location`.
+| Method | URL | Purpose |
+|--------|-----|---------|
+| GET | `/` | Live Enviro+ dashboard |
+| GET | `/definitions` | Metric & control definitions |
+| GET | `/api/devices` | List Enviro+ + indoor devices for the dropdown |
+| GET | `/api/latest?device=` | Latest sample for selected device |
+| GET | `/api/history?window=&device=` | History series for selected device |
+| GET | `/api/health` | Health (includes ingest enabled/path) |
+| POST | `/api/enviro/ingest` | PIM638 / Enviro Indoor ingest (**202** on success) |
 
-Source of truth in code: `METRIC_DEFINITIONS`, `METRIC_TIPS`, and `UI_DEFINITIONS` in `src/enviro_logger/models.py`.
+Static UI assets use cache-busting query params when dashboard HTML/JS/CSS change.
 
 ---
 
-## 6. Logging & retention
+## 6. PIM638 / Enviro Indoor HTTP ingest
+
+### 6.1 Behaviour
+
+- Enabled by default (`ingest.enabled: true`).
+- Path configurable (`ingest.path`, default `/api/enviro/ingest`).
+- Accepts Pimoroni Enviro JSON body:
+
+```json
+{
+  "nickname": "living-indoor",
+  "model": "indoor",
+  "uid": "e6614c775b8c4035",
+  "timestamp": "2026-07-26T23:30:00Z",
+  "readings": {
+    "temperature": 22.11,
+    "humidity": 55.42,
+    "pressure": 997.16,
+    "gas_resistance": 36551,
+    "aqi": 13.1,
+    "luminance": 35,
+    "color_temperature": 4581,
+    "voltage": 4.035
+  }
+}
+```
+
+- Writes one CSV row via `EnviroRemoteCsvLogger`.
+- Returns **HTTP 202** so the board clears its local cache.
+- Optional HTTP Basic Auth: set **both** `ingest.basic_auth.username` and `password` to enable; leave blank to disable.
+- Implementation: `src/enviro_logger/ingest/`.
+
+### 6.2 Board configuration
+
+On Enviro firmware destination settings:
+
+- Custom HTTP URL: `http://<pi-lan-ip>:8080/api/enviro/ingest`
+- Username/password if auth enabled in `config.yaml`
+
+---
+
+## 7. Logging & retention
 
 | Kind | Location | Policy |
 |------|----------|--------|
-| Sensor data | `data/csv/` | Daily CSV files |
+| Enviro+ CSV | `data/csv/` | Daily files |
+| PIM638 CSV | `data/csv/enviro_indoor/` | Daily files |
 | App log | `logs/app/` | Daily rotate, 60 backups |
 | Error log | `logs/error/` | Daily rotate, 60 backups; ERROR+ only |
 
-Retention deletes files under CSV and log dirs older than **60 days**, on process start and on a daily schedule.
+Retention deletes files under CSV (**recursive**, includes `enviro_indoor/`) and log dirs older than **60 days**, on process start and on a daily schedule.
 
 CSV readers skip blank leading lines and rows without a `timestamp`.
 
 ---
 
-## 7. Chart CLI
+## 8. Chart CLI
 
 Entry: `enviro-chart`
 
+- Operates on **Enviro+** CSV under `data/csv/` (not PIM638 indoor CSV in this phase).
 - Intervals: `minute` | `hourly` | `daily` | `weekly`
-- Plots: `line` (mean / median / IQR band) or `box` (box-and-whisker; not for minute)
-- Metrics: any single metric or `all`
+- Plots: `line` (mean / median / IQR band) or `box` (hourly+)
+- Metrics: any single Enviro+ metric or `all`
 - Output: PNG under `charts/` unless `--output` is set
 
 ---
 
-## 8. Architecture (implemented)
+## 9. Architecture (implemented)
 
 ```
 enviro_logger/
   config/config.yaml
-  data/csv/
+  data/csv/                  # Enviro+ daily CSV
+  data/csv/enviro_indoor/    # PIM638 ingest daily CSV
   logs/app/
   logs/error/
   charts/
-  docs/SPEC.md             # this document
-  scripts/                 # open_dashboard.sh, install_systemd.sh
-  systemd/                 # enviro-logger.service, enviro-kiosk.service
+  docs/SPEC.md
+  scripts/
+  systemd/
   src/enviro_logger/
-    app.py                 # EnviroApp orchestrator
-    config.py
-    models.py              # schema, tips, definitions
+    app.py
+    config.py                # includes IngestConfig
+    models.py
     datastore.py
-    sensors/               # SensorSuite, TemperatureCompensator
-    display/               # LcdDisplay
-    logutil/               # CsvDataLogger, LoggingSetup, RetentionManager
-    web/                   # FastAPI: dashboard + definitions + APIs
-      templates/           # dashboard.html, definitions.html
-      static/              # dashboard.css, dashboard.js
-    charting/              # aggregator + CLI
-    upload/                # BigQueryUploader stub
+    sensors/
+    display/
+    logutil/
+    ingest/                  # EnviroHttpPayload, EnviroRemoteCsvLogger
+    web/                     # dashboard, definitions, APIs, ingest route
+    charting/
+    upload/                  # BigQuery stub
 ```
 
 Console entry points:
 
-- `enviro-logger` — main service (sample + LCD + web)
-- `enviro-chart` — offline charts
+- `enviro-logger` — main service (sample + LCD + web + ingest)
+- `enviro-chart` — offline Enviro+ charts
 
 ---
 
-## 9. Non-goals (current phase)
+## 10. Non-goals (current phase)
 
 - PMS5003 / PM readings
-- Live BigQuery upload (credentials, schema sync, upload marking)
-- System-wide `pip` / apt Python package installs for app deps
+- Live BigQuery upload
+- System-wide pip installs for app deps
 - Cloud-hosted dashboard
-- Changing stored temperature units away from Celsius
+- Changing stored Enviro+ temperature units away from Celsius
+- Mixing PIM638 rows into Enviro+ CSV
+- Chart CLI for PIM638 indoor CSV (monitor UI supports indoor; CLI still Enviro+)
 
 ---
 
-## 10. Future development backlog
+## 11. Future development backlog
 
-Items below are **not** implemented unless marked otherwise. Confirm before building.
+Confirm before building.
 
-### 10.1 BigQuery upload (priority deferred item)
+### 11.1 BigQuery upload
 
-- [ ] Config block for project / dataset / table / credentials path
-- [ ] Table schema matching CSV (+ optional upload metadata)
-- [ ] Periodic uploader (interval TBD): read new CSV rows → insert
-- [ ] Idempotency: mark uploaded rows/files; avoid duplicates
-- [ ] Failure handling + error-log visibility
-- [ ] Optional systemd timer vs in-process schedule
-- [ ] Replace `BigQueryUploader` stub in `upload/bigquery.py`
+- [ ] Config for project / dataset / table / credentials
+- [ ] Upload Enviro+ and/or PIM638 CSVs
+- [ ] Idempotency, failure handling, schedule
+- [ ] Replace `BigQueryUploader` stub
 
-### 10.2 Data quality & calibration
+### 11.2 Data quality & calibration
 
-- [ ] Configurable compensation factor / disable compensation
-- [ ] Sensor warm-up delay before first logged sample
-- [ ] Out-of-range validation / NaN handling before CSV write
+- [ ] Configurable / disableable CPU temperature compensation
+- [ ] Sensor warm-up before first Enviro+ sample
+- [ ] Out-of-range validation before CSV write
 - [ ] Optional raw (uncompensated) temperature column
 
-### 10.3 Dashboard enhancements
+### 11.3 Dashboard / ingest UX
 
 - [x] Per-metric charts with independent scales
 - [x] All vs Accordion layout toggle
 - [x] °C / °F display toggle
-- [x] Tooltips on controls / KPIs / chart points
-- [x] Definitions page (`/definitions`)
+- [x] Tooltips + Definitions page
+- [x] PIM638 HTTP ingest + separate CSV logging
+- [x] Dashboard / charts for PIM638 indoor CSV (device dropdown)
+- [ ] Definitions entries for Indoor metrics
 - [ ] Historical range picker beyond 60m / 24h
-- [ ] Box-plot view on monitor UI (CLI already supports box)
-- [ ] Alert thresholds / colour states on KPI cards
-- [ ] Multi-device support (today: single `device_id`)
-- [ ] Offline-capable assets (no CDN fonts/Chart.js dependency)
-- [ ] Deep-link from KPI/chart header to the matching definitions anchor
+- [ ] Box-plot view on monitor UI
+- [ ] Alert thresholds on KPI cards
+- [ ] Multi-device Enviro+ support
+- [ ] Offline-capable assets (no CDN)
+- [ ] Deep-link KPI → definitions anchors
 
-### 10.4 Operations
+### 11.4 Operations
 
-- [ ] Healthcheck endpoint already present (`/api/health`) — extend with last-sample age
-- [ ] Metrics export (Prometheus) optional
-- [ ] Log rotation size caps in addition to daily
-- [ ] Backup/export script for CSV before retention purge
+- [ ] Extend `/api/health` with last-sample age (local + last ingest)
+- [ ] Prometheus metrics (optional)
+- [ ] Log size caps in addition to daily rotate
+- [ ] Backup/export before retention purge
 
-### 10.5 Hardware options
+### 11.5 Hardware options
 
-- [ ] Optional PMS5003 support behind config flag (default off)
+- [ ] Optional PMS5003 behind config flag
 - [ ] LCD brightness / backlight schedule
-- [ ] Proximity sensitivity tuning via config (partially present)
-- [ ] Optional LCD °C/°F parity with monitor toggle
+- [ ] LCD °C/°F parity with monitor toggle
 
-### 10.6 Packaging & UX
+### 11.6 Packaging & UX
 
-- [ ] Desktop `.desktop` launcher for manual dashboard
+- [ ] Desktop launcher for dashboard
 - [ ] First-run wizard for `device_id` / `location`
-- [ ] Unit tests with mocked sensors (CI on non-Pi)
+- [ ] Unit tests with mocked sensors / ingest payloads
 
 ---
 
-## 11. Runtime reference
+## 12. Runtime reference
 
 ```bash
 cd /home/dksis/Source/Pimoroni/enviro_logger
 source .venv/bin/activate
 enviro-logger
 
-# charts
+# Enviro+ charts
 enviro-chart --interval hourly --plot line --metric all
 
 # systemd
@@ -273,27 +361,31 @@ sudo ./scripts/install_systemd.sh --with-kiosk
 # manual UI
 ./scripts/open_dashboard.sh
 ./scripts/open_dashboard.sh kiosk
+
+# PIM638 ingest smoke test
+curl -sS -X POST http://127.0.0.1:8080/api/enviro/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"nickname":"living-indoor","model":"indoor","uid":"test","timestamp":"2026-07-26T23:30:00Z","readings":{"temperature":22.1,"humidity":55.0,"pressure":997.0,"gas_resistance":36000,"aqi":12,"luminance":30,"color_temperature":4500,"voltage":4.0}}'
 ```
 
-After UI code changes: restart `enviro-logger` (templates/app code) and hard-refresh the browser (static `?v=` assets).
+After code changes: restart `enviro-logger`; hard-refresh browser for static `?v=` assets.
 
-Pi prerequisites: I2C and SPI enabled; user in `i2c`, `spi`, `gpio` groups.
+Pi prerequisites: I2C and SPI enabled; user in `i2c`, `spi`, `gpio` groups. Firewall must allow TCP 8080 from the PIM638 on the LAN.
 
 ---
 
-## 12. Change control
-
-When extending this system:
+## 13. Change control
 
 1. Update this spec first (or in the same change set).
 2. Do not take silent product decisions — confirm ambiguous choices.
 3. Keep venv-only dependency installs.
 4. Preserve CSV column compatibility or document a versioned schema migration for BigQuery.
 5. Keep Definitions page text in sync with `models.py` definition constants.
+6. Keep PIM638 payload handling compatible with Pimoroni Enviro custom HTTP docs unless versioning an intentional break.
 
 ---
 
-## 13. Revision history
+## 14. Revision history
 
 | Date | Summary |
 |------|---------|
@@ -302,4 +394,6 @@ When extending this system:
 | 2026-07-26 | Monitor: °C/°F temperature display toggle (`localStorage`). |
 | 2026-07-26 | Monitor: per-metric charts + All/Accordion layout toggle (scale fix). |
 | 2026-07-26 | Monitor: tooltips on KPIs, controls, and chart points. |
-| 2026-07-26 | Monitor: Definitions page at `/definitions` with glossary of chart/control terms. |
+| 2026-07-26 | Monitor: Definitions page at `/definitions`. |
+| 2026-07-26 | Add `POST /api/enviro/ingest` for PIM638 Enviro Indoor; separate indoor CSV; `web.host=0.0.0.0`; full SPEC refresh. |
+| 2026-07-26 | Monitor: device dropdown to chart Enviro+ or PIM638 indoor data with same UI. |

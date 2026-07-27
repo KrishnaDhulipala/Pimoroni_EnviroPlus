@@ -1,5 +1,5 @@
 (() => {
-  const COLORS = {
+  const LOCAL_COLORS = {
     temperature_c: "#3ecf8e",
     pressure_hpa: "#6aa8ff",
     humidity_pct: "#57c4e5",
@@ -8,24 +8,37 @@
     reduced_kohm: "#c44536",
     nh3_kohm: "#b8c480",
   };
+  const INDOOR_COLORS = {
+    temperature: "#3ecf8e",
+    humidity: "#57c4e5",
+    pressure: "#6aa8ff",
+    gas_resistance: "#ef8354",
+    aqi: "#b8c480",
+    luminance: "#f0a202",
+    color_temperature: "#c792ea",
+    voltage: "#82aaff",
+  };
   const TEMP_STORAGE_KEY = "enviro_temp_unit";
   const LAYOUT_STORAGE_KEY = "enviro_chart_layout";
+  const DEVICE_STORAGE_KEY = "enviro_selected_device";
 
-  const metricConfigList = JSON.parse(
-    document.getElementById("metric-config").textContent
+  const localMetricConfig = JSON.parse(
+    document.getElementById("metric-config-local").textContent
   );
-  const METRICS = metricConfigList.map((item) => item.key);
-  const metricConfig = Object.fromEntries(
-    metricConfigList.map((item) => [item.key, [item.label, item.unit, item.tip || ""]])
+  const indoorMetricConfig = JSON.parse(
+    document.getElementById("metric-config-indoor").textContent
   );
 
   let windowMode = "60m";
   let layoutMode = "all";
   let tempUnit = "C";
+  let selectedDevice = "local";
+  let devices = [];
+  let activeMetrics = [];
   let lastVersion = -1;
   let latestReading = null;
   let lastHistory = null;
-  let openMetric = METRICS[0];
+  let openMetric = null;
   const charts = {};
 
   try {
@@ -39,17 +52,38 @@
   } catch (_err) {
     layoutMode = "all";
   }
+  try {
+    selectedDevice = localStorage.getItem(DEVICE_STORAGE_KEY) || "local";
+  } catch (_err) {
+    selectedDevice = "local";
+  }
 
   const clockEl = document.getElementById("clock");
   const statusEl = document.getElementById("status");
   const chartsRoot = document.getElementById("charts-root");
+  const kpisEl = document.getElementById("kpis");
+  const deviceSelect = document.getElementById("device-select");
+  const headerTitle = document.getElementById("header-title");
+  const locationLabel = document.getElementById("location-label");
 
   function setStatus(message) {
     statusEl.textContent = message;
   }
 
+  function persist(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (_err) {
+      // Ignore blocked storage.
+    }
+  }
+
   function cToF(celsius) {
     return (Number(celsius) * 9) / 5 + 32;
+  }
+
+  function isTempMetric(metric) {
+    return metric === "temperature_c" || metric === "temperature";
   }
 
   function displayTemp(celsius) {
@@ -62,28 +96,49 @@
     return tempUnit === "F" ? "°F" : "°C";
   }
 
+  function metricMeta(metric) {
+    return activeMetrics.find((item) => item.key === metric) || null;
+  }
+
   function metricLabel(metric) {
-    const [label] = metricConfig[metric] || [metric, ""];
-    return label;
+    const meta = metricMeta(metric);
+    return meta ? meta.label : metric;
   }
 
   function metricUnit(metric) {
-    if (metric === "temperature_c") return tempUnitLabel();
-    const [, unit] = metricConfig[metric] || ["", ""];
-    return unit;
+    if (isTempMetric(metric)) return tempUnitLabel();
+    const meta = metricMeta(metric);
+    return meta ? meta.unit : "";
+  }
+
+  function metricTip(metric) {
+    const meta = metricMeta(metric);
+    return meta && meta.tip ? meta.tip : metricLabel(metric);
+  }
+
+  function metricColor(metric) {
+    const meta = metricMeta(metric);
+    if (meta && meta.color) return meta.color;
+    return (
+      LOCAL_COLORS[metric] ||
+      INDOOR_COLORS[metric] ||
+      "#3ecf8e"
+    );
   }
 
   function seriesForMetric(payload, metric) {
     const values = (payload.series && payload.series[metric]) || [];
-    if (metric === "temperature_c") {
-      return values.map((value) => displayTemp(value));
+    if (isTempMetric(metric)) {
+      return values.map((value) => (value === null ? null : displayTemp(value)));
     }
-    return values.map((value) => Number(value));
+    return values.map((value) => (value === null ? null : Number(value)));
   }
 
   function latestValueText(metric) {
-    if (!latestReading || latestReading[metric] === undefined) return "--";
-    if (metric === "temperature_c") {
+    if (!latestReading || latestReading[metric] === undefined || latestReading[metric] === null) {
+      return "--";
+    }
+    if (isTempMetric(metric)) {
       const shown = displayTemp(latestReading[metric]);
       return shown === null ? "--" : shown.toFixed(1);
     }
@@ -91,9 +146,62 @@
     return Number.isFinite(value) ? value.toFixed(1) : "--";
   }
 
-  function metricTip(metric) {
-    const tip = (metricConfig[metric] || [])[2];
-    return tip || metricLabel(metric);
+  function currentDevice() {
+    return devices.find((item) => item.id === selectedDevice) || null;
+  }
+
+  function syncHeader() {
+    const device = currentDevice();
+    if (!device) {
+      headerTitle.textContent = "Enviro";
+      locationLabel.textContent = "—";
+      return;
+    }
+    if (device.kind === "local") {
+      headerTitle.textContent = device.device_id || device.label;
+      locationLabel.textContent = device.location || "—";
+    } else {
+      headerTitle.textContent = device.nickname || device.label;
+      locationLabel.textContent = `${device.model || "indoor"} · ${device.uid || ""}`;
+    }
+  }
+
+  function populateDeviceSelect() {
+    deviceSelect.innerHTML = "";
+    devices.forEach((device) => {
+      const option = document.createElement("option");
+      option.value = device.id;
+      option.textContent = device.label;
+      deviceSelect.appendChild(option);
+    });
+    if (!devices.some((device) => device.id === selectedDevice)) {
+      selectedDevice = devices[0] ? devices[0].id : "local";
+    }
+    deviceSelect.value = selectedDevice;
+    syncHeader();
+  }
+
+  function destroyCharts() {
+    Object.keys(charts).forEach((key) => {
+      charts[key].destroy();
+      delete charts[key];
+    });
+    chartsRoot.innerHTML = "";
+  }
+
+  function rebuildKpis() {
+    kpisEl.innerHTML = "";
+    activeMetrics.forEach((metric) => {
+      const card = document.createElement("article");
+      card.className = "kpi has-tip";
+      card.dataset.metric = metric.key;
+      card.dataset.tip = metric.tip || metric.label;
+      card.innerHTML = `
+        <p class="kpi-label">${metric.label}</p>
+        <p class="kpi-value"><span>--</span><small data-unit>${metric.unit}</small></p>
+      `;
+      kpisEl.appendChild(card);
+    });
   }
 
   function chartDefaults() {
@@ -101,10 +209,7 @@
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      interaction: {
-        mode: "index",
-        intersect: false,
-      },
+      interaction: { mode: "index", intersect: false },
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -117,21 +222,16 @@
           displayColors: false,
           padding: 8,
           callbacks: {
-            title: (items) => {
-              if (!items.length) return "";
-              return `Time ${items[0].label} UTC`;
-            },
+            title: (items) => (items.length ? `Time ${items[0].label} UTC` : ""),
             label: (ctx) => {
               const metric = ctx.chart.canvas.dataset.metric;
-              const unit = metricUnit(metric);
               const value = Number(ctx.parsed.y);
               if (!Number.isFinite(value)) return metricLabel(metric);
-              return `${metricLabel(metric)}: ${value.toFixed(1)} ${unit}`;
+              return `${metricLabel(metric)}: ${value.toFixed(1)} ${metricUnit(metric)}`;
             },
             afterBody: (items) => {
               if (!items.length) return [];
-              const metric = items[0].chart.canvas.dataset.metric;
-              return [metricTip(metric)];
+              return [metricTip(items[0].chart.canvas.dataset.metric)];
             },
           },
         },
@@ -150,62 +250,67 @@
   }
 
   function buildPanels() {
-    chartsRoot.innerHTML = "";
-    METRICS.forEach((metric) => {
+    destroyCharts();
+    if (!activeMetrics.length) return;
+    if (!openMetric || !activeMetrics.some((item) => item.key === openMetric)) {
+      openMetric = activeMetrics[0].key;
+    }
+    activeMetrics.forEach((metric) => {
       const panel = document.createElement("article");
       panel.className = "metric-panel";
-      panel.dataset.metric = metric;
-      if (metric === openMetric) panel.classList.add("open");
+      panel.dataset.metric = metric.key;
+      if (metric.key === openMetric) panel.classList.add("open");
 
       const header = document.createElement("button");
       header.type = "button";
       header.className = "metric-panel-header has-tip";
       header.dataset.tip =
         layoutMode === "accordion"
-          ? `${metricTip(metric)} Click to expand.`
-          : metricTip(metric);
+          ? `${metricTip(metric.key)} Click to expand.`
+          : metricTip(metric.key);
       header.innerHTML = `
-        <span class="metric-panel-title">${metricLabel(metric)}</span>
-        <span class="metric-panel-meta" data-panel-meta>${latestValueText(metric)} ${metricUnit(metric)}</span>
+        <span class="metric-panel-title">${metricLabel(metric.key)}</span>
+        <span class="metric-panel-meta" data-panel-meta>${latestValueText(metric.key)} ${metricUnit(metric.key)}</span>
       `;
       header.addEventListener("click", () => {
         if (layoutMode !== "accordion") return;
-        openMetric = metric;
+        openMetric = metric.key;
         applyLayout();
         requestAnimationFrame(() => {
-          if (charts[metric]) charts[metric].resize();
+          if (charts[metric.key]) charts[metric.key].resize();
         });
       });
 
       const body = document.createElement("div");
       body.className = "metric-panel-body";
       const canvas = document.createElement("canvas");
-      canvas.dataset.metric = metric;
+      canvas.dataset.metric = metric.key;
       body.appendChild(canvas);
-
       panel.appendChild(header);
       panel.appendChild(body);
       chartsRoot.appendChild(panel);
 
-      charts[metric] = new Chart(canvas, {
+      charts[metric.key] = new Chart(canvas, {
         type: "line",
         data: {
           labels: [],
           datasets: [
             {
               data: [],
-              borderColor: COLORS[metric] || "#3ecf8e",
+              borderColor: metricColor(metric.key),
               backgroundColor: "transparent",
               borderWidth: 2,
               pointRadius: 0,
               pointHoverRadius: 4,
               tension: 0.25,
+              spanGaps: true,
             },
           ],
         },
         options: chartDefaults(),
       });
     });
+    applyLayout();
   }
 
   function applyLayout() {
@@ -232,9 +337,7 @@
     document.querySelectorAll(".metric-panel").forEach((panel) => {
       const metric = panel.dataset.metric;
       const meta = panel.querySelector("[data-panel-meta]");
-      if (meta) {
-        meta.textContent = `${latestValueText(metric)} ${metricUnit(metric)}`;
-      }
+      if (meta) meta.textContent = `${latestValueText(metric)} ${metricUnit(metric)}`;
     });
   }
 
@@ -247,15 +350,13 @@
       const span = card.querySelector(".kpi-value span");
       const unitEl = card.querySelector("[data-unit]");
       if (!span || raw === undefined || raw === null) return;
-
-      if (metric === "temperature_c") {
+      if (isTempMetric(metric)) {
         const shown = displayTemp(raw);
         if (shown === null) return;
         span.textContent = shown.toFixed(1);
         if (unitEl) unitEl.textContent = tempUnitLabel();
         return;
       }
-
       const value = Number(raw);
       if (!Number.isFinite(value)) return;
       span.textContent = value.toFixed(1);
@@ -271,22 +372,34 @@
     if (!payload || !Array.isArray(payload.timestamps)) return;
     lastHistory = payload;
     const labels = payload.timestamps.map(shortLabel);
-    METRICS.forEach((metric) => {
-      const chart = charts[metric];
+    activeMetrics.forEach((metric) => {
+      const chart = charts[metric.key];
       if (!chart) return;
       chart.data.labels = labels;
-      chart.data.datasets[0].data = seriesForMetric(payload, metric);
+      chart.data.datasets[0].data = seriesForMetric(payload, metric.key);
       chart.update();
     });
     updatePanelMeta();
   }
 
-  function persist(key, value) {
-    try {
-      localStorage.setItem(key, value);
-    } catch (_err) {
-      // Ignore blocked storage.
+  function metricsFromPayload(payloadMetrics) {
+    if (Array.isArray(payloadMetrics) && payloadMetrics.length) {
+      return payloadMetrics;
     }
+    return selectedDevice === "local" ? localMetricConfig : indoorMetricConfig;
+  }
+
+  function applyDeviceData(payload) {
+    const nextMetrics = metricsFromPayload(payload.metrics);
+    const metricKeys = nextMetrics.map((item) => item.key).join(",");
+    const currentKeys = activeMetrics.map((item) => item.key).join(",");
+    activeMetrics = nextMetrics;
+    if (metricKeys !== currentKeys || !Object.keys(charts).length) {
+      rebuildKpis();
+      buildPanels();
+    }
+    updateCharts(payload);
+    updateKpis(payload.latest);
   }
 
   function applyTempUnit(unit) {
@@ -297,58 +410,83 @@
     });
     updateKpis(latestReading);
     updateCharts(lastHistory);
-    if (lastHistory) {
-      setStatus(
-        `Window ${windowMode} · ${lastHistory.timestamps.length} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
-      );
-    }
+    renderStatus();
   }
 
   function applyLayoutMode(mode) {
     layoutMode = mode === "accordion" ? "accordion" : "all";
     persist(LAYOUT_STORAGE_KEY, layoutMode);
     applyLayout();
-    if (lastHistory) {
-      setStatus(
-        `Window ${windowMode} · ${lastHistory.timestamps.length} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
-      );
-    }
+    renderStatus();
+  }
+
+  function renderStatus() {
+    const count = lastHistory && Array.isArray(lastHistory.timestamps)
+      ? lastHistory.timestamps.length
+      : 0;
+    const device = currentDevice();
+    const name = device ? device.label : selectedDevice;
+    setStatus(
+      `${name} · Window ${windowMode} · ${count} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
+    );
+  }
+
+  async function loadDevices() {
+    const resp = await fetch("/api/devices");
+    if (!resp.ok) throw new Error(`devices HTTP ${resp.status}`);
+    const payload = await resp.json();
+    devices = payload.devices || [];
+    populateDeviceSelect();
   }
 
   async function refresh(force) {
     try {
-      const latestResp = await fetch("/api/latest");
+      if (!devices.length) {
+        await loadDevices();
+      }
+      const latestResp = await fetch(
+        `/api/latest?device=${encodeURIComponent(selectedDevice)}`
+      );
       if (!latestResp.ok) throw new Error(`latest HTTP ${latestResp.status}`);
       const latestPayload = await latestResp.json();
       if (!force && latestPayload.version === lastVersion) return;
       lastVersion = latestPayload.version;
-      updateKpis(latestPayload.latest);
+
+      // Refresh device list occasionally when version changes (new indoor boards).
+      await loadDevices();
 
       const histResp = await fetch(
-        `/api/history?window=${encodeURIComponent(windowMode)}`
+        `/api/history?window=${encodeURIComponent(windowMode)}&device=${encodeURIComponent(selectedDevice)}`
       );
       if (!histResp.ok) throw new Error(`history HTTP ${histResp.status}`);
       const histPayload = await histResp.json();
       if (!histPayload || !Array.isArray(histPayload.timestamps)) {
         throw new Error("history payload missing timestamps");
       }
-      updateCharts(histPayload);
-      updateKpis(histPayload.latest || latestPayload.latest);
-      setStatus(
-        `Window ${windowMode} · ${histPayload.timestamps.length} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
-      );
+      applyDeviceData(histPayload);
+      if (!histPayload.latest && latestPayload.latest) {
+        updateKpis(latestPayload.latest);
+      }
+      renderStatus();
     } catch (err) {
       setStatus(`Refresh error: ${err}`);
     }
+  }
+
+  async function selectDevice(deviceId) {
+    selectedDevice = deviceId;
+    persist(DEVICE_STORAGE_KEY, selectedDevice);
+    syncHeader();
+    lastVersion = -1;
+    latestReading = null;
+    lastHistory = null;
+    await refresh(true);
   }
 
   if (typeof Chart === "undefined") {
     setStatus("Refresh error: Chart.js failed to load");
     return;
   }
-
-  buildPanels();
-  applyLayout();
 
   document.querySelectorAll(".temp-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tempUnit === tempUnit);
@@ -376,6 +514,10 @@
       if (next !== "all" && next !== "accordion") return;
       applyLayoutMode(next);
     });
+  });
+
+  deviceSelect.addEventListener("change", () => {
+    selectDevice(deviceSelect.value);
   });
 
   function updateClock() {

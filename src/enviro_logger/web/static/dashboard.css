@@ -100,9 +100,37 @@ body {
   margin-top: 0.1rem;
 }
 
+.device-picker {
+  display: grid;
+  gap: 0.2rem;
+  justify-items: end;
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.device-picker select {
+  appearance: none;
+  min-width: 12rem;
+  max-width: min(42vw, 18rem);
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  text-transform: none;
+  letter-spacing: normal;
+  padding: 0.35rem 0.55rem;
+}
+
+.device-picker select:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
 .kpis {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
   gap: 0.55rem;
 }
 
@@ -477,10 +505,14 @@ body {
 
 @media (max-width: 900px) {
   .kpis {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr));
   }
 
   .charts-root.layout-all {
     grid-template-columns: 1fr;
+  }
+
+  .device-picker select {
+    min-width: 10rem;
   }
 }

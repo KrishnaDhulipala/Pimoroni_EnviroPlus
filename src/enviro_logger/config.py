@@ -61,6 +61,24 @@ class WebConfig:
 
 
 @dataclass(frozen=True)
+class IngestAuthConfig:
+    username: str = ""
+    password: str = ""
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.username and self.password)
+
+
+@dataclass(frozen=True)
+class IngestConfig:
+    enabled: bool = True
+    path: str = "/api/enviro/ingest"
+    csv_subdir: str = "enviro_indoor"
+    basic_auth: IngestAuthConfig = IngestAuthConfig()
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     app_basename: str = "enviro_app"
     error_basename: str = "enviro_error"
@@ -76,6 +94,7 @@ class AppConfig:
     retention: RetentionConfig
     display: DisplayConfig
     web: WebConfig
+    ingest: IngestConfig
     logging: LoggingConfig
     root: Path
 
@@ -97,6 +116,8 @@ class ConfigLoader:
         paths_raw = raw.get("paths", {})
         display_raw = raw.get("display", {})
         lcd_raw = display_raw.get("lcd", {})
+        ingest_raw = raw.get("ingest", {})
+        auth_raw = ingest_raw.get("basic_auth", {})
 
         paths = PathsConfig(
             csv_dir=Path(paths_raw.get("csv_dir", "data/csv")),
@@ -117,6 +138,15 @@ class ConfigLoader:
         retention_raw = raw.get("retention", {})
         web_raw = raw.get("web", {})
         logging_raw = raw.get("logging", {})
+        ingest = IngestConfig(
+            enabled=bool(ingest_raw.get("enabled", True)),
+            path=str(ingest_raw.get("path", "/api/enviro/ingest")),
+            csv_subdir=str(ingest_raw.get("csv_subdir", "enviro_indoor")),
+            basic_auth=IngestAuthConfig(
+                username=str(auth_raw.get("username", "")),
+                password=str(auth_raw.get("password", "")),
+            ),
+        )
 
         config = AppConfig(
             device_id=str(raw.get("device_id", "Rasp4Env+")),
@@ -141,6 +171,7 @@ class ConfigLoader:
                 host=str(web_raw.get("host", "127.0.0.1")),
                 port=int(web_raw.get("port", 8080)),
             ),
+            ingest=ingest,
             logging=LoggingConfig(
                 app_basename=str(logging_raw.get("app_basename", "enviro_app")),
                 error_basename=str(logging_raw.get("error_basename", "enviro_error")),
@@ -163,6 +194,7 @@ class ConfigLoader:
     def _ensure_directories(self, config: AppConfig) -> None:
         for relative in (
             config.paths.csv_dir,
+            config.paths.csv_dir / config.ingest.csv_subdir,
             config.paths.app_log_dir,
             config.paths.error_log_dir,
             config.paths.charts_dir,

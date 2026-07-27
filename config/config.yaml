@@ -30,8 +30,18 @@ display:
     spi_speed_hz: 10000000
 
 web:
-  host: "127.0.0.1"
+  # Use 0.0.0.0 so PIM638 (Enviro Indoor) on the LAN can POST readings.
+  host: "0.0.0.0"
   port: 8080
+
+ingest:
+  enabled: true
+  path: "/api/enviro/ingest"
+  csv_subdir: "enviro_indoor"
+  basic_auth:
+    # Leave blank to disable auth. Set both to enable HTTP Basic Auth.
+    username: ""
+    password: ""
 
 logging:
   app_basename: "enviro_app"

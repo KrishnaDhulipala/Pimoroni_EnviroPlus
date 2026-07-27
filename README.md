@@ -6,6 +6,7 @@ Python logger for a Pimoroni Enviro+ on Raspberry Pi 4+ (no PMS5003).
 - Writes daily UTC CSV files
 - Shows one metric at a time on the onboard LCD (proximity cycles pages + sparkline)
 - Serves a 4:3 monitor dashboard (KPI cards + line charts, 60m / 24h toggle)
+- Accepts **PIM638 Enviro Indoor** uploads via custom HTTP ingest endpoint
 - Chart CLI with mean / median / quartiles and box plots
 - Daily rolling app/error logs and 60-day retention
 - BigQuery upload deferred (stub only)
@@ -19,7 +20,8 @@ Approved product/technical spec and future backlog: [`docs/SPEC.md`](docs/SPEC.m
 ```
 enviro_logger/
   config/config.yaml
-  data/csv/                 # YYYY-MM-DD.csv
+  data/csv/                 # Enviro+ YYYY-MM-DD.csv
+  data/csv/enviro_indoor/   # PIM638 ingest YYYY-MM-DD.csv
   logs/app/                 # daily app logs
   logs/error/               # daily error logs
   charts/                   # CLI PNG output
@@ -60,6 +62,8 @@ Edit `config/config.yaml` if needed. Defaults:
 - `location`: `Living Room`
 - sample every 60 seconds
 - temperature compensation factor `2.25` (old-code standard)
+- `web.host`: `0.0.0.0` (LAN-reachable for PIM638)
+- ingest path: `/api/enviro/ingest`
 
 ## 4. Run manually
 
@@ -118,15 +122,58 @@ Hourly / daily / weekly aggregations include **mean, median, Q1, Q3** (box plots
 
 | Kind | Path | Policy |
 |------|------|--------|
-| Sensor CSV | `data/csv/YYYY-MM-DD.csv` | one row / minute, UTC |
+| Enviro+ CSV | `data/csv/YYYY-MM-DD.csv` | one row / minute, UTC |
+| PIM638 CSV | `data/csv/enviro_indoor/YYYY-MM-DD.csv` | HTTP ingest rows, UTC |
 | App log | `logs/app/` | daily rotate, keep 60 |
 | Error log | `logs/error/` | daily rotate, keep 60 |
 
 Retention purge runs on startup and around UTC midnight daily.
 
-## 8. BigQuery
+## 8. PIM638 Enviro Indoor HTTP ingest
 
-Not implemented yet. `BigQueryUploader` is a stub hook called after each CSV write.
+Compatible with Pimoroni Enviro [custom HTTP endpoint](https://github.com/pimoroni/enviro/blob/main/documentation/destinations/custom-http-endpoint.md).
+
+On the Enviro board provisioning / destination settings:
+
+- URL: `http://<pi-lan-ip>:8080/api/enviro/ingest`
+- Optional HTTP Basic username/password (set both in `config.yaml` under `ingest.basic_auth`)
+
+Example payload (Indoor readings):
+
+```json
+{
+  "nickname": "living-indoor",
+  "model": "indoor",
+  "uid": "e6614c775b8c4035",
+  "timestamp": "2026-07-26T23:30:00Z",
+  "readings": {
+    "temperature": 22.11,
+    "humidity": 55.42,
+    "pressure": 997.16,
+    "gas_resistance": 36551,
+    "aqi": 13.1,
+    "luminance": 35,
+    "color_temperature": 4581,
+    "voltage": 4.035
+  }
+}
+```
+
+Successful responses use **HTTP 202** so the board clears its cached reading.
+
+Manual test:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8080/api/enviro/ingest \
+  -H 'Content-Type: application/json' \
+  -d @- <<'EOF'
+{"nickname":"living-indoor","model":"indoor","uid":"test","timestamp":"2026-07-26T23:30:00Z","readings":{"temperature":22.1,"humidity":55.0,"pressure":997.0,"gas_resistance":36000,"aqi":12,"luminance":30,"color_temperature":4500,"voltage":4.0}}
+EOF
+```
+
+## 9. BigQuery
+
+Not implemented yet. `BigQueryUploader` is a stub hook called after each Enviro+ CSV write.
 
 ## LCD usage
 

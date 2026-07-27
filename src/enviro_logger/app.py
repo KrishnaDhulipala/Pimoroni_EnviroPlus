@@ -11,6 +11,7 @@ import uvicorn
 from enviro_logger.config import AppConfig, ConfigLoader, utc_now
 from enviro_logger.datastore import DataStore
 from enviro_logger.display.lcd import LcdDisplay
+from enviro_logger.ingest.remote_csv import EnviroRemoteCsvLogger
 from enviro_logger.logutil.app_logging import LoggingSetup
 from enviro_logger.logutil.csv_logger import CsvDataLogger
 from enviro_logger.logutil.retention import RetentionManager
@@ -27,7 +28,8 @@ class EnviroApp:
         self._logger = logging.getLogger("enviro.app")
         self._stop = threading.Event()
         self._csv_logger = CsvDataLogger(config)
-        self._store = DataStore(self._csv_logger)
+        self._remote_logger = EnviroRemoteCsvLogger(config)
+        self._store = DataStore(config, self._csv_logger, self._remote_logger)
         self._sensors = SensorSuite(config)
         self._lcd = LcdDisplay(config)
         self._retention = RetentionManager(config)
@@ -81,7 +83,7 @@ class EnviroApp:
             time.sleep(1.0)
 
     def _start_web_server(self) -> None:
-        app = create_web_app(self._config, self._store)
+        app = create_web_app(self._config, self._store, self._remote_logger)
         host = self._config.web.host
         port = self._config.web.port
 
@@ -91,6 +93,14 @@ class EnviroApp:
         self._web_thread = threading.Thread(target=_serve, name="web", daemon=True)
         self._web_thread.start()
         self._logger.info("Monitor UI at http://%s:%s/", host, port)
+        if self._config.ingest.enabled:
+            self._logger.info(
+                "Enviro ingest POST http://%s:%s%s -> %s",
+                host,
+                port,
+                self._config.ingest.path,
+                self._remote_logger.csv_dir,
+            )
 
     def _install_signal_handlers(self) -> None:
         def _handle(signum, _frame) -> None:

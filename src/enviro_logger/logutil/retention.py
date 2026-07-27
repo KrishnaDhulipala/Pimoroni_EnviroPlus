@@ -68,7 +68,7 @@ class RetentionManager:
         for root in roots:
             if not root.exists():
                 continue
-            files.extend(path for path in root.iterdir() if path.is_file())
+            files.extend(path for path in root.rglob("*") if path.is_file())
         return files
 
     @staticmethod
