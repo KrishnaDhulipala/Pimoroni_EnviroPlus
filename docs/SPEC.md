@@ -4,9 +4,9 @@
 **Hardware:**
 - Raspberry Pi 4+ with Pimoroni Enviro+ (**PIM458**, no PMS5003)
 - Optional remote: Pimoroni Enviro Indoor + Accessory Kit (**PIM638**) via HTTP ingest  
-**Status:** Spec approved; core implementation + monitor UI + PIM638 ingest delivered  
+**Status:** Implemented behavior and future backlog  
 **Language:** Python 3 (OOP)  
-**Spec revision:** 2026-07-26 (PIM638 HTTP ingest)
+**Spec revision:** 2026-09-16
 
 This document is the source of truth for current behaviour and future work. Do not change scope without confirmation.
 
@@ -33,7 +33,7 @@ This document is the source of truth for current behaviour and future work. Do n
 | Topic | Decision |
 |-------|----------|
 | Config | YAML (`config/config.yaml`) |
-| Sampling (Enviro+) | One sensor sample per minute → one CSV row |
+| Sampling (Enviro+) | One sample per UTC minute boundary → one CSV row; `sampling.interval_seconds` is currently not consumed |
 | Temperature (storage) | CPU compensation, factor `2.25` (old combined.py standard); CSV always °C |
 | Temperature (display) | Monitor UI toggle °C / °F (display-only; preference in `localStorage`) |
 | Timestamps | UTC, ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) |
@@ -42,7 +42,7 @@ This document is the source of truth for current behaviour and future work. Do n
 | Enviro+ CSV | One file per day: `data/csv/YYYY-MM-DD.csv` |
 | PIM638 CSV | Separate daily files: `data/csv/enviro_indoor/YYYY-MM-DD.csv` |
 | App/error logs | Daily rotate; keep 60 days; under `logs/app/` and `logs/error/` |
-| Retention | On startup + daily (~UTC midnight); recursive under `data/csv/` |
+| Retention | On startup + daily at approximately 00:05 UTC; recursive under `data/csv/` |
 | BigQuery | **Deferred** — stub/extension point only |
 | Chart CLI | matplotlib → PNG under `charts/` (Enviro+ CSV) |
 | Aggregations | Mean, median, quartiles (Q1/Q3); enough for box-and-whisker |
@@ -50,8 +50,8 @@ This document is the source of truth for current behaviour and future work. Do n
 | Monitor layout | Toggle **All** (grid) vs **Accordion** (one expanded) |
 | Monitor help | Hover tooltips + dedicated **Definitions** page |
 | PIM638 ingest | `POST /api/enviro/ingest`; optional HTTP Basic auth |
-| Web bind | `web.host` default `0.0.0.0` (LAN-reachable for PIM638) |
-| Runtime | systemd + README instructions |
+| Web bind | Shipped config uses `0.0.0.0` (LAN-reachable); code fallback is `127.0.0.1` if omitted |
+| Runtime | `enviro-logger` entry point; optional systemd + kiosk units |
 | Environment | Project `.venv` only |
 
 ---
@@ -84,7 +84,7 @@ Board posts via Pimoroni Enviro firmware **custom HTTP** destination. Typical In
 | `aqi` | % | Air quality index |
 | `luminance` | lux | BH1745 |
 | `color_temperature` | K | BH1745 |
-| `voltage` | V | Supply voltage |
+| `voltage` | V | Optional supply voltage; may be absent in current Pimoroni firmware |
 
 Reference: [Enviro Indoor board docs](https://github.com/pimoroni/enviro/blob/main/documentation/boards/enviro-indoor.md), [custom HTTP endpoint](https://github.com/pimoroni/enviro/blob/main/documentation/destinations/custom-http-endpoint.md).
 
@@ -115,10 +115,10 @@ Path: `data/csv/enviro_indoor/YYYY-MM-DD.csv`
 
 | Column | Notes |
 |--------|--------|
-| `timestamp` | From payload (UTC) |
-| `nickname` | Board nickname |
-| `model` | e.g. `indoor` |
-| `uid` | Board unique id |
+| `timestamp` | From payload; ISO UTC is preferred, common space-separated timestamps are accepted |
+| `nickname` | Board nickname; defaults to `unknown` |
+| `model` | Board model; defaults to `indoor` |
+| `uid` | Board unique id; defaults to `unknown` |
 | `source` | Constant `pim638_http` |
 | `temperature` | °C |
 | `humidity` | % |
@@ -127,7 +127,7 @@ Path: `data/csv/enviro_indoor/YYYY-MM-DD.csv`
 | `aqi` | % |
 | `luminance` | lux |
 | `color_temperature` | K |
-| `voltage` | V |
+| `voltage` | V; empty when omitted by the board |
 
 Enviro+ and PIM638 data are **not mixed** in the same CSV file.
 
@@ -151,8 +151,11 @@ Enviro+ and PIM638 data are **not mixed** in the same CSV file.
 - Header: Enviro+ branding, `device_id`, `location`, UTC clock, °C/°F toggle, link to Definitions.
 - **KPI cards** for latest values of the **selected device**.
 - **Device dropdown:** switch between local Enviro+ (`local`) and each ingested PIM638 Indoor device (`indoor:<uid>`).
+- Indoor device labels include a shortened UID; real UIDs are preferred over legacy `unknown` records.
 - **Line charts:** one chart per metric for the selected device, independent Y scales.
-- Layout / window / °C·°F toggles unchanged; prefs in `localStorage` (including selected device).
+- Layout / window / °C·°F toggles; prefs in `localStorage` (including selected device and window).
+- Chart windows: **60m**, **24h**, **Daily** (one UTC day), **Weekly** (UTC start/end, max 31 days; hourly means).
+- Point markers appear for series of up to 180 points; tooltips show the source timestamp and value.
 - Dashboard visualizes both Enviro+ CSV and `enviro_indoor` CSV.
 
 ### 5.3 Definitions content
@@ -167,11 +170,14 @@ Metric/control glossary for the Enviro+ dashboard. Source: `METRIC_DEFINITIONS`,
 | GET | `/definitions` | Metric & control definitions |
 | GET | `/api/devices` | List Enviro+ + indoor devices for the dropdown |
 | GET | `/api/latest?device=` | Latest sample for selected device |
-| GET | `/api/history?window=&device=` | History series for selected device |
+| GET | `/api/history?window=&device=&start=&end=` | History (`window`: `60m`\|`24h`\|`daily`\|`weekly`; `start`/`end` as `YYYY-MM-DD` for daily/weekly) |
 | GET | `/api/health` | Health (includes ingest enabled/path) |
 | POST | `/api/enviro/ingest` | PIM638 / Enviro Indoor ingest (**202** on success) |
 
 Static UI assets use cache-busting query params when dashboard HTML/JS/CSS change.
+
+Indoor latest values are read from CSV. Local latest data is in memory and can
+briefly be `null` after startup until the first sensor sample completes.
 
 ---
 
@@ -181,6 +187,10 @@ Static UI assets use cache-busting query params when dashboard HTML/JS/CSS chang
 
 - Enabled by default (`ingest.enabled: true`).
 - Path configurable (`ingest.path`, default `/api/enviro/ingest`).
+- Both the configured path and its trailing-slash form are registered.
+- Parses JSON from the raw request body, including clients that omit or misstate `Content-Type`.
+- Accepts one payload or a JSON list of payloads.
+- Accepts standard nested `readings`, recognized flattened reading keys, and payloads nested under `data`, `reading`, `payload`, or `message`.
 - Accepts Pimoroni Enviro JSON body:
 
 ```json
@@ -204,8 +214,15 @@ Static UI assets use cache-busting query params when dashboard HTML/JS/CSS chang
 
 - Writes one CSV row via `EnviroRemoteCsvLogger`.
 - Returns **HTTP 202** so the board clears its local cache.
+- Empty bodies and malformed JSON return **400**; validation failures return **422**; CSV write failures return **500**.
 - Optional HTTP Basic Auth: set **both** `ingest.basic_auth.username` and `password` to enable; leave blank to disable.
+- Request diagnostics log the source, path, content type, byte count, and the first 500 decoded body bytes.
 - Implementation: `src/enviro_logger/ingest/`.
+
+`voltage` remains part of the compatible schema, but current Pimoroni Enviro
+firmware can omit it because upstream battery-voltage sampling is disabled for
+Wi-Fi/Thonny stability. The receiver leaves the CSV field empty when absent and
+does not synthesize a value.
 
 ### 6.2 Board configuration
 
@@ -222,10 +239,10 @@ On Enviro firmware destination settings:
 |------|----------|--------|
 | Enviro+ CSV | `data/csv/` | Daily files |
 | PIM638 CSV | `data/csv/enviro_indoor/` | Daily files |
-| App log | `logs/app/` | Daily rotate, 60 backups |
-| Error log | `logs/error/` | Daily rotate, 60 backups; ERROR+ only |
+| App log | `logs/app/` | INFO/WARNING, UTC daily rotate, 60 backups |
+| Error log | `logs/error/` | ERROR+, UTC daily rotate, 60 backups |
 
-Retention deletes files under CSV (**recursive**, includes `enviro_indoor/`) and log dirs older than **60 days**, on process start and on a daily schedule.
+Retention deletes files under CSV (**recursive**, includes `enviro_indoor/`) and log dirs older than **60 days**, based on file modification time. It runs on process start and at approximately **00:05 UTC** daily.
 
 CSV readers skip blank leading lines and rows without a `timestamp`.
 
@@ -272,8 +289,8 @@ enviro_logger/
 
 Console entry points:
 
-- `enviro-logger` — main service (sample + LCD + web + ingest)
-- `enviro-chart` — offline Enviro+ charts
+- `enviro-logger` → `enviro_logger.app:main` — main process (sample + LCD + web + ingest)
+- `enviro-chart` → `enviro_logger.charting.cli:main` — offline Enviro+ charts
 
 ---
 
@@ -316,7 +333,7 @@ Confirm before building.
 - [x] PIM638 HTTP ingest + separate CSV logging
 - [x] Dashboard / charts for PIM638 indoor CSV (device dropdown)
 - [ ] Definitions entries for Indoor metrics
-- [ ] Historical range picker beyond 60m / 24h
+- [x] Historical range picker beyond 60m / 24h (Daily + Weekly)
 - [ ] Box-plot view on monitor UI
 - [ ] Alert thresholds on KPI cards
 - [ ] Multi-device Enviro+ support
@@ -348,11 +365,13 @@ Confirm before building.
 
 ```bash
 cd /home/dksis/Source/Pimoroni/enviro_logger
-source .venv/bin/activate
-enviro-logger
+.venv/bin/enviro-logger
+
+# Equivalent module entry point
+.venv/bin/python -m enviro_logger.app
 
 # Enviro+ charts
-enviro-chart --interval hourly --plot line --metric all
+.venv/bin/enviro-chart --interval hourly --plot line --metric all
 
 # systemd
 sudo ./scripts/install_systemd.sh
@@ -368,9 +387,24 @@ curl -sS -X POST http://127.0.0.1:8080/api/enviro/ingest \
   -d '{"nickname":"living-indoor","model":"indoor","uid":"test","timestamp":"2026-07-26T23:30:00Z","readings":{"temperature":22.1,"humidity":55.0,"pressure":997.0,"gas_resistance":36000,"aqi":12,"luminance":30,"color_temperature":4500,"voltage":4.0}}'
 ```
 
-After code changes: restart `enviro-logger`; hard-refresh browser for static `?v=` assets.
+After code changes: restart `enviro-logger`; hard-refresh the browser when static asset versions change (dashboard currently uses `?v=8`).
 
-Pi prerequisites: I2C and SPI enabled; user in `i2c`, `spi`, `gpio` groups. Firewall must allow TCP 8080 from the PIM638 on the LAN.
+Pi prerequisites:
+
+```bash
+sudo raspi-config nonint do_i2c 0
+sudo raspi-config nonint do_spi 0
+sudo reboot
+```
+
+The user must be in the `i2c`, `spi`, and `gpio` groups. `/dev/i2c-1` and
+`/dev/spidev*` must exist after reboot; sensor initialization fails at startup
+when I2C is unavailable. The firewall must allow TCP 8080 from PIM638 devices
+on the LAN.
+
+The supplied systemd unit is installation-specific: it runs as `dksis`, uses
+`/home/dksis/Source/Pimoroni/enviro_logger`, and starts
+`.venv/bin/enviro-logger`.
 
 ---
 
@@ -397,3 +431,6 @@ Pi prerequisites: I2C and SPI enabled; user in `i2c`, `spi`, `gpio` groups. Fire
 | 2026-07-26 | Monitor: Definitions page at `/definitions`. |
 | 2026-07-26 | Add `POST /api/enviro/ingest` for PIM638 Enviro Indoor; separate indoor CSV; `web.host=0.0.0.0`; full SPEC refresh. |
 | 2026-07-26 | Monitor: device dropdown to chart Enviro+ or PIM638 indoor data with same UI. |
+| 2026-07-27 | Monitor: Daily and Weekly chart windows with UTC date-range pickers. |
+| 2026-08-09 | Ingest: raw JSON parsing independent of content type; safe validation responses; clearer Indoor device labels and chart points. |
+| 2026-09-16 | Reconciled runtime, API, dashboard, ingest, voltage, and Raspberry Pi prerequisites with implemented code. |

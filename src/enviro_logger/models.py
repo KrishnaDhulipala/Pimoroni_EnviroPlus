@@ -133,6 +133,14 @@ UI_DEFINITIONS = [
         "definition": "Charts samples from the last 24 hours (one point per logged minute).",
     },
     {
+        "name": "Daily window",
+        "definition": "Charts one UTC calendar day (YYYY-MM-DD). Minute samples for the selected day.",
+    },
+    {
+        "name": "Weekly window",
+        "definition": "Charts a selectable UTC date range (up to 31 days). Points are hourly means for readability.",
+    },
+    {
         "name": "°C / °F",
         "definition": "Display-only temperature unit toggle. CSV and API values remain in Celsius (`temperature_c`).",
     },

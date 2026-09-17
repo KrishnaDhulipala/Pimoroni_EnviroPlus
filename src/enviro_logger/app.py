@@ -88,7 +88,14 @@ class EnviroApp:
         port = self._config.web.port
 
         def _serve() -> None:
-            uvicorn.run(app, host=host, port=port, log_level="warning")
+            # Preserve app LoggingSetup handlers; do not let uvicorn reset logging.
+            uvicorn.run(
+                app,
+                host=host,
+                port=port,
+                log_level="warning",
+                log_config=None,
+            )
 
         self._web_thread = threading.Thread(target=_serve, name="web", daemon=True)
         self._web_thread.start()

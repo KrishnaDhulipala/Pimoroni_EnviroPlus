@@ -9,6 +9,15 @@ from enviro_logger.config import AppConfig
 from enviro_logger.models import CSV_COLUMNS, SensorReading
 
 
+def _norm_ts(value: str) -> str:
+    text = str(value).strip().replace(" ", "T")
+    if not text:
+        return text
+    if text.endswith("Z") or "+" in text[10:] or text.count("-") > 2:
+        return text
+    return text + "Z"
+
+
 class CsvDataLogger:
     """Append minute sensor readings to daily CSV files."""
 
@@ -37,6 +46,7 @@ class CsvDataLogger:
         *,
         limit: Optional[int] = None,
         since_utc: Optional[str] = None,
+        until_utc: Optional[str] = None,
     ) -> List[dict]:
         rows: List[dict] = []
         for path in self.list_files():
@@ -54,7 +64,10 @@ class CsvDataLogger:
                 for row in reader:
                     if not row or not row.get("timestamp"):
                         continue
-                    if since_utc and row.get("timestamp", "") < since_utc:
+                    ts = _norm_ts(row.get("timestamp", ""))
+                    if since_utc and ts < _norm_ts(since_utc):
+                        continue
+                    if until_utc and ts > _norm_ts(until_utc):
                         continue
                     rows.append(row)
         if limit is not None and limit >= 0:

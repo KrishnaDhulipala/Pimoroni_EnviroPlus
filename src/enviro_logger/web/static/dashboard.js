@@ -21,6 +21,8 @@
   const TEMP_STORAGE_KEY = "enviro_temp_unit";
   const LAYOUT_STORAGE_KEY = "enviro_chart_layout";
   const DEVICE_STORAGE_KEY = "enviro_selected_device";
+  const WINDOW_STORAGE_KEY = "enviro_chart_window";
+  const WINDOWS = new Set(["60m", "24h", "daily", "weekly"]);
 
   const localMetricConfig = JSON.parse(
     document.getElementById("metric-config-local").textContent
@@ -39,6 +41,8 @@
   let latestReading = null;
   let lastHistory = null;
   let openMetric = null;
+  let rangeStart = utcToday();
+  let rangeEnd = utcToday();
   const charts = {};
 
   try {
@@ -57,6 +61,12 @@
   } catch (_err) {
     selectedDevice = "local";
   }
+  try {
+    const savedWindow = localStorage.getItem(WINDOW_STORAGE_KEY);
+    if (WINDOWS.has(savedWindow)) windowMode = savedWindow;
+  } catch (_err) {
+    windowMode = "60m";
+  }
 
   const clockEl = document.getElementById("clock");
   const statusEl = document.getElementById("status");
@@ -65,6 +75,21 @@
   const deviceSelect = document.getElementById("device-select");
   const headerTitle = document.getElementById("header-title");
   const locationLabel = document.getElementById("location-label");
+  const rangeControls = document.getElementById("range-controls");
+  const rangeStartInput = document.getElementById("range-start");
+  const rangeEndInput = document.getElementById("range-end");
+  const rangeEndWrap = document.getElementById("range-end-wrap");
+  const rangeStartLabel = document.getElementById("range-start-label");
+
+  function utcToday() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function addUtcDays(isoDay, days) {
+    const dt = new Date(`${isoDay}T00:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  }
 
   function setStatus(message) {
     statusEl.textContent = message;
@@ -166,6 +191,36 @@
     }
   }
 
+  function preferredIndoorDevice(nickname) {
+    const candidates = devices.filter(
+      (device) =>
+        device.kind === "indoor" &&
+        device.uid &&
+        device.uid !== "unknown" &&
+        (!nickname || device.nickname === nickname)
+    );
+    return candidates[0] || null;
+  }
+
+  function resolveSelectedDevice() {
+    if (devices.some((device) => device.id === selectedDevice)) {
+      // Migrate legacy "unknown" selection to the real board when available.
+      if (selectedDevice === "indoor:unknown") {
+        const unknown = devices.find((device) => device.id === "indoor:unknown");
+        const better =
+          preferredIndoorDevice(unknown && unknown.nickname) || preferredIndoorDevice();
+        if (better) {
+          selectedDevice = better.id;
+          persist(DEVICE_STORAGE_KEY, selectedDevice);
+        }
+      }
+      return;
+    }
+    const indoor = preferredIndoorDevice() || devices.find((d) => d.kind === "indoor");
+    selectedDevice = indoor ? indoor.id : devices[0] ? devices[0].id : "local";
+    persist(DEVICE_STORAGE_KEY, selectedDevice);
+  }
+
   function populateDeviceSelect() {
     deviceSelect.innerHTML = "";
     devices.forEach((device) => {
@@ -174,9 +229,7 @@
       option.textContent = device.label;
       deviceSelect.appendChild(option);
     });
-    if (!devices.some((device) => device.id === selectedDevice)) {
-      selectedDevice = devices[0] ? devices[0].id : "local";
-    }
+    resolveSelectedDevice();
     deviceSelect.value = selectedDevice;
     syncHeader();
   }
@@ -204,12 +257,14 @@
     });
   }
 
-  function chartDefaults() {
+  function chartDefaults(pointCount) {
+    const tickLimit = windowMode === "weekly" ? 10 : windowMode === "daily" || windowMode === "24h" ? 8 : 6;
+    const showPoints = Number(pointCount) > 0 && Number(pointCount) <= 180;
     return {
       responsive: true,
       maintainAspectRatio: false,
       animation: false,
-      interaction: { mode: "index", intersect: false },
+      interaction: { mode: "nearest", intersect: false, axis: "x" },
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -222,12 +277,17 @@
           displayColors: false,
           padding: 8,
           callbacks: {
-            title: (items) => (items.length ? `Time ${items[0].label} UTC` : ""),
+            title: (items) => {
+              if (!items.length || !lastHistory) return "";
+              const ts = lastHistory.timestamps[items[0].dataIndex] || items[0].label;
+              return String(ts).replace("T", " ").replace("Z", " UTC");
+            },
             label: (ctx) => {
               const metric = ctx.chart.canvas.dataset.metric;
               const value = Number(ctx.parsed.y);
-              if (!Number.isFinite(value)) return metricLabel(metric);
-              return `${metricLabel(metric)}: ${value.toFixed(1)} ${metricUnit(metric)}`;
+              if (!Number.isFinite(value)) return `${metricLabel(metric)}: n/a`;
+              const digits = Math.abs(value) >= 1000 ? 0 : 2;
+              return `${metricLabel(metric)}: ${value.toFixed(digits)} ${metricUnit(metric)}`;
             },
             afterBody: (items) => {
               if (!items.length) return [];
@@ -238,12 +298,28 @@
       },
       scales: {
         x: {
-          ticks: { color: "#9bb5a8", maxRotation: 0, autoSkip: true, maxTicksLimit: 5 },
+          ticks: { color: "#9bb5a8", maxRotation: 0, autoSkip: true, maxTicksLimit: tickLimit },
           grid: { color: "rgba(232,242,236,0.08)" },
         },
         y: {
-          ticks: { color: "#9bb5a8", maxTicksLimit: 5 },
+          ticks: {
+            color: "#9bb5a8",
+            maxTicksLimit: 6,
+            callback: (value) => {
+              const number = Number(value);
+              if (!Number.isFinite(number)) return value;
+              if (Math.abs(number) >= 1000) return number.toFixed(0);
+              return Number.isInteger(number) ? String(number) : number.toFixed(1);
+            },
+          },
           grid: { color: "rgba(232,242,236,0.08)" },
+        },
+      },
+      elements: {
+        point: {
+          radius: showPoints ? 2 : 0,
+          hoverRadius: 5,
+          hitRadius: 8,
         },
       },
     };
@@ -300,14 +376,12 @@
               borderColor: metricColor(metric.key),
               backgroundColor: "transparent",
               borderWidth: 2,
-              pointRadius: 0,
-              pointHoverRadius: 4,
-              tension: 0.25,
+              tension: 0.2,
               spanGaps: true,
             },
           ],
         },
-        options: chartDefaults(),
+        options: chartDefaults(0),
       });
     });
     applyLayout();
@@ -364,19 +438,25 @@
     updatePanelMeta();
   }
 
-  function shortLabel(ts) {
-    return String(ts).slice(11, 16);
+  function chartLabel(ts) {
+    const text = String(ts);
+    if (windowMode === "weekly") {
+      return text.slice(5, 16).replace("T", " ");
+    }
+    return text.slice(11, 16);
   }
 
   function updateCharts(payload) {
     if (!payload || !Array.isArray(payload.timestamps)) return;
     lastHistory = payload;
-    const labels = payload.timestamps.map(shortLabel);
+    const labels = payload.timestamps.map(chartLabel);
+    const options = chartDefaults(payload.timestamps.length);
     activeMetrics.forEach((metric) => {
       const chart = charts[metric.key];
       if (!chart) return;
       chart.data.labels = labels;
       chart.data.datasets[0].data = seriesForMetric(payload, metric.key);
+      chart.options = options;
       chart.update();
     });
     updatePanelMeta();
@@ -397,6 +477,11 @@
     if (metricKeys !== currentKeys || !Object.keys(charts).length) {
       rebuildKpis();
       buildPanels();
+    }
+    if (payload.range && payload.range.start) {
+      rangeStart = payload.range.start;
+      rangeEnd = payload.range.end || payload.range.start;
+      syncRangeInputs();
     }
     updateCharts(payload);
     updateKpis(payload.latest);
@@ -420,6 +505,50 @@
     renderStatus();
   }
 
+  function syncRangeInputs() {
+    rangeStartInput.value = rangeStart;
+    rangeEndInput.value = rangeEnd;
+  }
+
+  function syncRangeControls() {
+    const ranged = windowMode === "daily" || windowMode === "weekly";
+    rangeControls.hidden = !ranged;
+    rangeEndWrap.hidden = windowMode !== "weekly";
+    rangeStartLabel.textContent = windowMode === "daily" ? "Day" : "Start";
+    document.querySelectorAll(".window-btn").forEach((el) => {
+      el.classList.toggle("active", el.dataset.window === windowMode);
+    });
+    syncRangeInputs();
+  }
+
+  function ensureDefaultRange() {
+    const today = utcToday();
+    if (windowMode === "daily") {
+      rangeStart = today;
+      rangeEnd = today;
+    } else if (windowMode === "weekly") {
+      rangeEnd = today;
+      rangeStart = addUtcDays(today, -6);
+    }
+  }
+
+  function applyWindowMode(mode, { resetRange = true } = {}) {
+    if (!WINDOWS.has(mode)) return;
+    windowMode = mode;
+    persist(WINDOW_STORAGE_KEY, windowMode);
+    if (resetRange && (windowMode === "daily" || windowMode === "weekly")) {
+      ensureDefaultRange();
+    }
+    syncRangeControls();
+    refresh(true);
+  }
+
+  function windowStatusLabel() {
+    if (windowMode === "daily") return `daily ${rangeStart}`;
+    if (windowMode === "weekly") return `weekly ${rangeStart}→${rangeEnd}`;
+    return windowMode;
+  }
+
   function renderStatus() {
     const count = lastHistory && Array.isArray(lastHistory.timestamps)
       ? lastHistory.timestamps.length
@@ -427,8 +556,19 @@
     const device = currentDevice();
     const name = device ? device.label : selectedDevice;
     setStatus(
-      `${name} · Window ${windowMode} · ${count} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
+      `${name} · ${windowStatusLabel()} · ${count} points · v${lastVersion} · ${tempUnitLabel()} · ${layoutMode}`
     );
+  }
+
+  function historyUrl() {
+    let url =
+      `/api/history?window=${encodeURIComponent(windowMode)}` +
+      `&device=${encodeURIComponent(selectedDevice)}`;
+    if (windowMode === "daily" || windowMode === "weekly") {
+      url += `&start=${encodeURIComponent(rangeStart)}`;
+      url += `&end=${encodeURIComponent(rangeEnd)}`;
+    }
+    return url;
   }
 
   async function loadDevices() {
@@ -455,10 +595,17 @@
       // Refresh device list occasionally when version changes (new indoor boards).
       await loadDevices();
 
-      const histResp = await fetch(
-        `/api/history?window=${encodeURIComponent(windowMode)}&device=${encodeURIComponent(selectedDevice)}`
-      );
-      if (!histResp.ok) throw new Error(`history HTTP ${histResp.status}`);
+      const histResp = await fetch(historyUrl());
+      if (!histResp.ok) {
+        let detail = `history HTTP ${histResp.status}`;
+        try {
+          const errBody = await histResp.json();
+          if (errBody && errBody.detail) detail = errBody.detail;
+        } catch (_err) {
+          // Keep status code message.
+        }
+        throw new Error(detail);
+      }
       const histPayload = await histResp.json();
       if (!histPayload || !Array.isArray(histPayload.timestamps)) {
         throw new Error("history payload missing timestamps");
@@ -499,12 +646,8 @@
   document.querySelectorAll(".window-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.window;
-      if (next !== "60m" && next !== "24h") return;
-      windowMode = next;
-      document.querySelectorAll(".window-btn").forEach((el) => {
-        el.classList.toggle("active", el.dataset.window === windowMode);
-      });
-      refresh(true);
+      if (!WINDOWS.has(next) || next === windowMode) return;
+      applyWindowMode(next, { resetRange: true });
     });
   });
 
@@ -516,6 +659,29 @@
     });
   });
 
+  rangeStartInput.addEventListener("change", () => {
+    if (!rangeStartInput.value) return;
+    rangeStart = rangeStartInput.value;
+    if (windowMode === "daily") {
+      rangeEnd = rangeStart;
+      syncRangeInputs();
+    } else if (rangeStart > rangeEnd) {
+      rangeEnd = rangeStart;
+      syncRangeInputs();
+    }
+    refresh(true);
+  });
+
+  rangeEndInput.addEventListener("change", () => {
+    if (!rangeEndInput.value) return;
+    rangeEnd = rangeEndInput.value;
+    if (rangeStart > rangeEnd) {
+      rangeStart = rangeEnd;
+      syncRangeInputs();
+    }
+    refresh(true);
+  });
+
   deviceSelect.addEventListener("change", () => {
     selectDevice(deviceSelect.value);
   });
@@ -525,6 +691,10 @@
       new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
   }
 
+  if (windowMode === "daily" || windowMode === "weekly") {
+    ensureDefaultRange();
+  }
+  syncRangeControls();
   updateClock();
   setInterval(updateClock, 1000);
   refresh(true);

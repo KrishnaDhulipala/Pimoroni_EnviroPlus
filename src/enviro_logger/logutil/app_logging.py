@@ -33,6 +33,7 @@ class LoggingSetup:
         )
         app_handler.setLevel(logging.INFO)
         app_handler.setFormatter(formatter)
+        # Keep INFO/WARNING in the app log; ERROR+ goes to the error log.
         app_handler.addFilter(lambda record: record.levelno < logging.ERROR)
 
         error_handler = self._daily_handler(

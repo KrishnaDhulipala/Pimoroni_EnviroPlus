@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/dashboard.css?v=6" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=8" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -48,6 +48,18 @@
             <div class="toggle window-toggle" role="group" aria-label="Chart window">
               <button type="button" class="toggle-btn window-btn has-tip active" data-window="60m" data-tip="Chart the last 60 minutes">60 min</button>
               <button type="button" class="toggle-btn window-btn has-tip" data-window="24h" data-tip="Chart the last 24 hours">24 hour</button>
+              <button type="button" class="toggle-btn window-btn has-tip" data-window="daily" data-tip="Chart one UTC calendar day">Daily</button>
+              <button type="button" class="toggle-btn window-btn has-tip" data-window="weekly" data-tip="Chart a selectable UTC date range (hourly means)">Weekly</button>
+            </div>
+            <div class="range-controls" id="range-controls" hidden>
+              <label class="range-field has-tip" data-tip="UTC start date (YYYY-MM-DD)">
+                <span id="range-start-label">Start</span>
+                <input type="date" id="range-start" />
+              </label>
+              <label class="range-field has-tip" id="range-end-wrap" data-tip="UTC end date (YYYY-MM-DD)" hidden>
+                <span>End</span>
+                <input type="date" id="range-end" />
+              </label>
             </div>
           </div>
         </div>
@@ -64,6 +76,6 @@
   <script id="metric-config-indoor" type="application/json">
     {{ indoor_metrics | tojson }}
   </script>
-  <script src="/static/dashboard.js?v=6"></script>
+  <script src="/static/dashboard.js?v=8"></script>
 </body>
 </html>
